@@ -1,0 +1,22 @@
+# Arquivos de entrada e saída (faturas e resultado)
+pdfs/*
+!pdfs/.gitkeep
+Fatura detalhada preenchida resultado.xlsx
+
+# Cache do Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Ambientes virtuais, runtime portatil e builds de executavel
+.venv/
+venv/
+env/
+runtime/
+versao_exe/build/
+versao_exe/dist/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
