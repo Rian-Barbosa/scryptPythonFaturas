@@ -37,6 +37,7 @@ echo.
     --add-data "%~dp0..\src\assets\app_icon.ico;assets" ^
     --paths "%~dp0..\src" ^
     --collect-all customtkinter ^
+    --collect-all tkinterdnd2 ^
     --distpath "%~dp0dist" ^
     --workpath "%~dp0build" ^
     --specpath "%~dp0build" ^

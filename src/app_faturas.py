@@ -1,3 +1,5 @@
+import ctypes
+from ctypes import wintypes
 import os
 import sys
 import threading
@@ -6,6 +8,18 @@ import webbrowser
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    HAS_TKDND = True
+    _DnDBase = TkinterDnD.DnDWrapper
+except Exception:
+    DND_FILES = None
+    TkinterDnD = None
+    HAS_TKDND = False
+
+    class _DnDBase:
+        pass
 
 from processar_faturas import process_invoices
 from updater import (
@@ -23,9 +37,16 @@ APP_TITLE = "Processador de Faturas"
 APP_VERSION = "1.0"
 
 
-class FaturasApp(ctk.CTk):
+class FaturasApp(ctk.CTk, _DnDBase):
     def __init__(self):
         super().__init__()
+        self._tkdnd_ready = False
+        if HAS_TKDND:
+            try:
+                self.TkdndVersion = TkinterDnD._require(self)
+                self._tkdnd_ready = True
+            except Exception:
+                self._tkdnd_ready = False
 
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
@@ -50,6 +71,10 @@ class FaturasApp(ctk.CTk):
 
         self._build_ui()
         self._load_defaults()
+        if self._tkdnd_ready:
+            self._enable_tkdnd()
+        else:
+            self.after(150, self._enable_windows_drag_and_drop)
         self.after(1200, self._check_updates_silently)
 
     def _apply_icon(self):
@@ -111,9 +136,10 @@ class FaturasApp(ctk.CTk):
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         # Section 1: PDFs
-        pdf_card = ctk.CTkFrame(self, corner_radius=12)
-        pdf_card.grid(row=1, column=0, padx=22, pady=8, sticky="ew")
-        pdf_card.grid_columnconfigure(0, weight=1)
+        self.pdf_card = ctk.CTkFrame(self, corner_radius=12, border_width=0)
+        self.pdf_card.grid(row=1, column=0, padx=22, pady=8, sticky="ew")
+        self.pdf_card.grid_columnconfigure(0, weight=1)
+        pdf_card = self.pdf_card
 
         pdf_top = ctk.CTkFrame(pdf_card, fg_color="transparent")
         pdf_top.grid(row=0, column=0, padx=14, pady=(12, 6), sticky="ew")
@@ -168,6 +194,20 @@ class FaturasApp(ctk.CTk):
         self.pdf_list_box = ctk.CTkTextbox(pdf_card, height=82, font=ctk.CTkFont(size=12))
         self.pdf_list_box.grid(row=2, column=0, padx=14, pady=(0, 12), sticky="ew")
         self.pdf_list_box.configure(state="disabled")
+
+        self.drop_overlay = ctk.CTkFrame(
+            pdf_card,
+            corner_radius=10,
+            fg_color=("#dbeafe", "#1e3a5f"),
+            border_width=2,
+            border_color="#2563EB",
+        )
+        ctk.CTkLabel(
+            self.drop_overlay,
+            text="Solte os arquivos PDF, pastas ou planilha (.xlsx) aqui",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=("#1d4ed8", "#93c5fd"),
+        ).pack(expand=True)
 
         # Section 2: Excel files
         excel_card = ctk.CTkFrame(self, corner_radius=12)
@@ -317,7 +357,7 @@ class FaturasApp(ctk.CTk):
         if not self.pdf_paths:
             self.pdf_list_box.insert(
                 "end",
-                "Nenhum PDF selecionado. Clique em '+ Selecionar PDFs' ou 'Selecionar Pasta'.",
+                "Nenhum PDF selecionado. Arraste arquivos/pastas aqui ou clique em '+ Selecionar PDFs'.",
             )
         else:
             for p in self.pdf_paths:
@@ -530,6 +570,175 @@ class FaturasApp(ctk.CTk):
             folder = os.path.dirname(self.last_output_path)
             if os.path.isdir(folder):
                 os.startfile(folder)
+
+    def _enable_tkdnd(self):
+        """Enable full OLE drag-and-drop with hover highlight and drop overlay."""
+        try:
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<DropEnter>>", self._on_dnd_enter)
+            self.dnd_bind("<<DropLeave>>", self._on_dnd_leave)
+            self.dnd_bind("<<Drop>>", self._on_dnd_drop)
+        except Exception:
+            self.after(150, self._enable_windows_drag_and_drop)
+
+    def _set_drop_highlight(self, active):
+        if active:
+            self.pdf_card.configure(border_width=2, border_color="#2563EB")
+            self.drop_overlay.place(in_=self.pdf_list_box, relx=0, rely=0, relwidth=1, relheight=1)
+            self.drop_overlay.lift()
+        else:
+            self.drop_overlay.place_forget()
+            self.pdf_card.configure(border_width=0)
+
+    def _flash_drop_success(self):
+        self.pdf_card.configure(border_width=2, border_color="#1f8b4c")
+        self.after(650, lambda: self.pdf_card.configure(border_width=0) if self.winfo_exists() else None)
+
+    def _on_dnd_enter(self, event):
+        if not self.is_processing:
+            self._set_drop_highlight(True)
+        return event.action
+
+    def _on_dnd_leave(self, event):
+        self._set_drop_highlight(False)
+        return event.action
+
+    def _on_dnd_drop(self, event):
+        self._set_drop_highlight(False)
+        if self.is_processing or not event.data:
+            return event.action
+        try:
+            paths = list(self.tk.splitlist(event.data))
+        except Exception:
+            paths = [event.data]
+        self._handle_dropped_paths(paths)
+        return event.action
+
+    def _enable_windows_drag_and_drop(self):
+        """Enable native Win32 file/folder drag-and-drop with zero external dependencies."""
+        if sys.platform != "win32":
+            return
+        try:
+            self.update_idletasks()
+            user32 = ctypes.windll.user32
+            shell32 = ctypes.windll.shell32
+
+            is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+            LONG_PTR = ctypes.c_longlong if is_64 else ctypes.c_long
+            LRESULT = ctypes.c_longlong if is_64 else ctypes.c_long
+            WNDPROC = ctypes.WINFUNCTYPE(
+                LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+            )
+
+            GWL_WNDPROC = -4
+            WM_DROPFILES = 0x0233
+            WM_DESTROY = 0x0002
+
+            user32.GetParent.argtypes = [wintypes.HWND]
+            user32.GetParent.restype = wintypes.HWND
+
+            set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
+            set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, LONG_PTR]
+            set_wnd_long.restype = LONG_PTR
+
+            user32.CallWindowProcW.argtypes = [
+                LONG_PTR, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+            ]
+            user32.CallWindowProcW.restype = LRESULT
+
+            shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+            shell32.DragAcceptFiles.restype = None
+
+            shell32.DragQueryFileW.argtypes = [
+                wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT
+            ]
+            shell32.DragQueryFileW.restype = wintypes.UINT
+
+            shell32.DragFinish.argtypes = [wintypes.HANDLE]
+            shell32.DragFinish.restype = None
+
+            inner_hwnd = self.winfo_id()
+            top_hwnd = user32.GetParent(inner_hwnd) or inner_hwnd
+
+            shell32.DragAcceptFiles(top_hwnd, True)
+
+            old_proc_holder = [0]
+
+            def wnd_proc(hwnd, msg, wparam, lparam):
+                if msg == WM_DROPFILES:
+                    hdrop = wintypes.HANDLE(wparam)
+                    try:
+                        count = shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
+                        dropped = []
+                        for i in range(count):
+                            length = shell32.DragQueryFileW(hdrop, i, None, 0)
+                            if length > 0:
+                                buf = ctypes.create_unicode_buffer(length + 1)
+                                shell32.DragQueryFileW(hdrop, i, buf, length + 1)
+                                dropped.append(buf.value)
+                        if dropped:
+                            self.after(0, self._handle_dropped_paths, dropped)
+                    finally:
+                        shell32.DragFinish(hdrop)
+                    return 0
+                if msg == WM_DESTROY and old_proc_holder[0]:
+                    set_wnd_long(hwnd, GWL_WNDPROC, old_proc_holder[0])
+                return user32.CallWindowProcW(old_proc_holder[0], hwnd, msg, wparam, lparam)
+
+            self._dnd_wndproc_ref = WNDPROC(wnd_proc)
+            proc_ptr = ctypes.cast(self._dnd_wndproc_ref, ctypes.c_void_p).value
+            old_proc_holder[0] = set_wnd_long(top_hwnd, GWL_WNDPROC, proc_ptr)
+            self._dnd_hwnd = top_hwnd
+        except Exception:
+            pass
+
+    def _handle_dropped_paths(self, paths):
+        if self.is_processing:
+            return
+
+        added_pdfs = 0
+        updated_template = False
+        existing = set(os.path.normcase(p) for p in self.pdf_paths)
+
+        for raw_path in paths:
+            if not raw_path or not os.path.exists(raw_path):
+                continue
+
+            if os.path.isdir(raw_path):
+                for fname in sorted(os.listdir(raw_path)):
+                    if fname.lower().endswith(".pdf") and "extrair dados de pdf" not in fname.lower():
+                        full = os.path.join(raw_path, fname)
+                        norm = os.path.normcase(full)
+                        if norm not in existing:
+                            self.pdf_paths.append(full)
+                            existing.add(norm)
+                            added_pdfs += 1
+            else:
+                lower = raw_path.lower()
+                if lower.endswith(".pdf") and "extrair dados de pdf" not in os.path.basename(lower):
+                    norm = os.path.normcase(raw_path)
+                    if norm not in existing:
+                        self.pdf_paths.append(raw_path)
+                        existing.add(norm)
+                        added_pdfs += 1
+                elif lower.endswith(".xlsx") and not updated_template:
+                    self.template_var.set(raw_path)
+                    updated_template = True
+
+        if added_pdfs > 0:
+            self._refresh_pdf_list()
+            self._flash_drop_success()
+            plural = "PDF adicionado" if added_pdfs == 1 else "PDFs adicionados"
+            self.status_var.set(f"{added_pdfs} {plural} via arrastar e soltar.")
+        elif updated_template:
+            self._flash_drop_success()
+            self.status_var.set(
+                f"Planilha modelo atualizada: {os.path.basename(self.template_var.get())}"
+            )
+        else:
+            self.status_var.set(
+                "Nenhum arquivo PDF ou planilha (.xlsx) novo foi detectado."
+            )
 
     def _open_updates_window(self, preloaded_info=None, auto_start_update=False):
         if hasattr(self, "_updates_win") and self._updates_win and self._updates_win.winfo_exists():

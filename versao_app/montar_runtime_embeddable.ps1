@@ -93,15 +93,15 @@ try {
         throw "Falha ao instalar o pip no runtime portatil."
     }
 
-    Write-Host "[5/5] Instalando bibliotecas (pymupdf, openpyxl, customtkinter)..."
-    & $PythonExe -m pip install --no-warn-script-location pymupdf openpyxl customtkinter
+    Write-Host "[5/5] Instalando bibliotecas (pymupdf, openpyxl, customtkinter, tkinterdnd2)..."
+    & $PythonExe -m pip install --no-warn-script-location pymupdf openpyxl customtkinter tkinterdnd2
     if ($LASTEXITCODE -ne 0) {
         throw "Falha ao instalar as bibliotecas no runtime portatil."
     }
 
     Write-Host ""
     Write-Host "Verificando imports no runtime portatil..."
-    & $PythonExe -c "import tkinter, customtkinter, fitz, openpyxl; print('OK: tkinter, customtkinter, pymupdf, openpyxl prontos!')"
+    & $PythonExe -c "import tkinter, customtkinter, tkinterdnd2, fitz, openpyxl; print('OK: tkinter, customtkinter, tkinterdnd2, pymupdf, openpyxl prontos!')"
     if ($LASTEXITCODE -ne 0) {
         throw "Falha na verificacao final dos modulos."
     }
