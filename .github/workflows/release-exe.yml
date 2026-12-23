@@ -108,7 +108,13 @@ jobs:
                   "sha256": hashlib.sha256(blob).hexdigest().lower(),
               })
           with open(os.path.join("versao_exe", "dist", "manifest.json"), "w", encoding="utf-8") as f:
-              json.dump({"tag": tag, "commit": commit, "built_at": now_utc, "files": entries}, f, indent=2)
+              json.dump({
+                  "tag": tag,
+                  "commit": commit,
+                  "built_at": now_utc,
+                  "packages": ["tkinterdnd2"],
+                  "files": entries,
+              }, f, indent=2)
 
       - name: Sincronizar tag latest com o commit atual
         if: steps.release_meta.outputs.tag == 'latest'

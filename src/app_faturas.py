@@ -615,56 +615,63 @@ class FaturasApp(ctk.CTk, _DnDBase):
         return event.action
 
     def _enable_windows_drag_and_drop(self):
-        """Enable native Win32 file/folder drag-and-drop with zero external dependencies."""
-        if sys.platform != "win32":
+        """Enable native Win32 file/folder drag-and-drop safely via SetWindowSubclass."""
+        if sys.platform != "win32" or getattr(self, "_dnd_hooked", False):
             return
         try:
             self.update_idletasks()
-            user32 = ctypes.windll.user32
-            shell32 = ctypes.windll.shell32
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
 
-            is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
-            LONG_PTR = ctypes.c_longlong if is_64 else ctypes.c_long
-            LRESULT = ctypes.c_longlong if is_64 else ctypes.c_long
-            WNDPROC = ctypes.WINFUNCTYPE(
-                LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+            LRESULT = ctypes.c_ssize_t
+            UINT_PTR = ctypes.c_size_t
+            DWORD_PTR = ctypes.c_size_t
+            SUBCLASSPROC = ctypes.WINFUNCTYPE(
+                LRESULT,
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+                UINT_PTR,
+                DWORD_PTR,
             )
 
-            GWL_WNDPROC = -4
             WM_DROPFILES = 0x0233
-            WM_DESTROY = 0x0002
+            WM_NCDESTROY = 0x0082
+            SUBCLASS_ID = 1001
 
             user32.GetParent.argtypes = [wintypes.HWND]
             user32.GetParent.restype = wintypes.HWND
 
-            set_wnd_long = user32.SetWindowLongPtrW if is_64 else user32.SetWindowLongW
-            set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, LONG_PTR]
-            set_wnd_long.restype = LONG_PTR
-
-            user32.CallWindowProcW.argtypes = [
-                LONG_PTR, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-            ]
-            user32.CallWindowProcW.restype = LRESULT
-
             shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
             shell32.DragAcceptFiles.restype = None
-
             shell32.DragQueryFileW.argtypes = [
                 wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT
             ]
             shell32.DragQueryFileW.restype = wintypes.UINT
-
             shell32.DragFinish.argtypes = [wintypes.HANDLE]
             shell32.DragFinish.restype = None
+
+            comctl32.SetWindowSubclass.argtypes = [
+                wintypes.HWND, SUBCLASSPROC, UINT_PTR, DWORD_PTR
+            ]
+            comctl32.SetWindowSubclass.restype = wintypes.BOOL
+            comctl32.RemoveWindowSubclass.argtypes = [
+                wintypes.HWND, SUBCLASSPROC, UINT_PTR
+            ]
+            comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
+            comctl32.DefSubclassProc.argtypes = [
+                wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+            ]
+            comctl32.DefSubclassProc.restype = LRESULT
 
             inner_hwnd = self.winfo_id()
             top_hwnd = user32.GetParent(inner_hwnd) or inner_hwnd
 
             shell32.DragAcceptFiles(top_hwnd, True)
 
-            old_proc_holder = [0]
-
-            def wnd_proc(hwnd, msg, wparam, lparam):
+            def subclass_proc(hwnd, msg, wparam, lparam, uid, ref_data):
                 if msg == WM_DROPFILES:
                     hdrop = wintypes.HANDLE(wparam)
                     try:
@@ -681,14 +688,16 @@ class FaturasApp(ctk.CTk, _DnDBase):
                     finally:
                         shell32.DragFinish(hdrop)
                     return 0
-                if msg == WM_DESTROY and old_proc_holder[0]:
-                    set_wnd_long(hwnd, GWL_WNDPROC, old_proc_holder[0])
-                return user32.CallWindowProcW(old_proc_holder[0], hwnd, msg, wparam, lparam)
+                if msg == WM_NCDESTROY:
+                    comctl32.RemoveWindowSubclass(hwnd, self._dnd_subclass_ref, uid)
+                return comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
 
-            self._dnd_wndproc_ref = WNDPROC(wnd_proc)
-            proc_ptr = ctypes.cast(self._dnd_wndproc_ref, ctypes.c_void_p).value
-            old_proc_holder[0] = set_wnd_long(top_hwnd, GWL_WNDPROC, proc_ptr)
-            self._dnd_hwnd = top_hwnd
+            self._dnd_shell32 = shell32
+            self._dnd_comctl32 = comctl32
+            self._dnd_subclass_ref = SUBCLASSPROC(subclass_proc)
+            if comctl32.SetWindowSubclass(top_hwnd, self._dnd_subclass_ref, SUBCLASS_ID, 0):
+                self._dnd_hwnd = top_hwnd
+                self._dnd_hooked = True
         except Exception:
             pass
 
@@ -960,8 +969,11 @@ class UpdatesDialog(ctk.CTkToplevel):
 
         if self.update_info.get("mode") == "files":
             changed = list(self.update_info.get("changed_files") or [])
+            missing_pkgs = list(self.update_info.get("missing_packages") or [])
             threading.Thread(
-                target=self._lightweight_update_worker, args=(changed,), daemon=True
+                target=self._lightweight_update_worker,
+                args=(changed, missing_pkgs),
+                daemon=True,
             ).start()
         elif is_frozen_exe():
             url = self.update_info["download_url"]
@@ -973,13 +985,14 @@ class UpdatesDialog(ctk.CTkToplevel):
             self._set_busy(False)
             webbrowser.open(RELEASES_PAGE_URL)
 
-    def _lightweight_update_worker(self, changed_files):
+    def _lightweight_update_worker(self, changed_files, missing_packages):
         def on_progress(downloaded, total):
             self.after(0, self._on_download_progress, downloaded, total)
 
         try:
             apply_lightweight_files_update(
                 changed_files=changed_files,
+                missing_packages=missing_packages,
                 progress_callback=on_progress,
             )
             self.after(0, self._on_lightweight_done)

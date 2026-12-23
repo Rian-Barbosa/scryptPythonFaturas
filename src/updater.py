@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -182,8 +183,20 @@ def _check_lightweight_src_updates(current_version, release=None):
                     }
                 )
 
+    required_packages = []
+    if manifest and isinstance(manifest.get("packages"), list):
+        required_packages = [str(p).strip() for p in manifest["packages"] if str(p).strip()]
+    else:
+        required_packages = ["tkinterdnd2"]
+
+    missing_packages = [
+        pkg for pkg in required_packages if importlib.util.find_spec(pkg) is None
+    ]
+
     total_delta_bytes = sum(f["size"] for f in changed_files)
-    update_available = len(changed_files) > 0
+    if missing_packages:
+        total_delta_bytes += len(missing_packages) * 820 * 1024
+    update_available = len(changed_files) > 0 or len(missing_packages) > 0
 
     if update_available:
         n = len(changed_files)
@@ -202,6 +215,7 @@ def _check_lightweight_src_updates(current_version, release=None):
         "updated_at": updated_at_fmt,
         "size_bytes": total_delta_bytes,
         "changed_files": changed_files,
+        "missing_packages": missing_packages,
         "remote_commit": remote_commit,
         "reason": reason,
         "releases_page": RELEASES_PAGE_URL,
@@ -296,9 +310,10 @@ def check_for_updates(current_version):
     return _check_lightweight_src_updates(current_version, release)
 
 
-def apply_lightweight_files_update(changed_files, progress_callback=None):
-    """Download only the changed files (KB-sized), verify SHA-256, apply them, and return True."""
-    if not changed_files:
+def apply_lightweight_files_update(changed_files, missing_packages=None, progress_callback=None):
+    """Download only changed files (KB-sized), install any missing packages, and apply atomically."""
+    missing_packages = list(missing_packages or [])
+    if not changed_files and not missing_packages:
         return False
 
     root_dir = get_project_root()
@@ -332,6 +347,23 @@ def apply_lightweight_files_update(changed_files, progress_callback=None):
 
         for tmp_path, target_path in staged:
             os.replace(tmp_path, target_path)
+
+        if missing_packages:
+            py_exe = sys.executable
+            if py_exe.lower().endswith("pythonw.exe"):
+                candidate = py_exe[:-11] + "python.exe"
+                if os.path.exists(candidate):
+                    py_exe = candidate
+            create_no_window = 0x08000000
+            proc = subprocess.run(
+                [py_exe, "-m", "pip", "install", "--no-warn-script-location", *missing_packages],
+                capture_output=True,
+                text=True,
+                creationflags=create_no_window,
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("Não foi possível instalar os recursos extras da atualização.")
     except Exception:
         for tmp_path, _ in staged:
             if os.path.exists(tmp_path):
