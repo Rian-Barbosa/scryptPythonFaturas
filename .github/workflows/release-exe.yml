@@ -37,20 +37,22 @@ jobs:
       - name: Compilar ProcessadorDeFaturas.exe
         shell: pwsh
         run: |
+          $root = (Get-Location).Path
+          $icon = Join-Path $root "src\assets\app_icon.ico"
           python -m PyInstaller `
             --noconfirm `
             --clean `
             --windowed `
             --onefile `
             --name "ProcessadorDeFaturas" `
-            --icon "src/assets/app_icon.ico" `
-            --add-data "src/assets/app_icon.ico;assets" `
-            --paths "src" `
+            --icon "$icon" `
+            --add-data "$icon;assets" `
+            --paths "$root\src" `
             --collect-all customtkinter `
-            --distpath "versao_exe/dist" `
-            --workpath "versao_exe/build" `
-            --specpath "versao_exe/build" `
-            "src/app_faturas.py"
+            --distpath "$root\versao_exe\dist" `
+            --workpath "$root\versao_exe\build" `
+            --specpath "$root\versao_exe\build" `
+            "$root\src\app_faturas.py"
 
       - name: Definir tag da Release
         id: release_meta
