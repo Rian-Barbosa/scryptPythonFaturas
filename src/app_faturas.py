@@ -30,6 +30,7 @@ class FaturasApp(ctk.CTk):
         self.title(f"{APP_TITLE} v{APP_VERSION}")
         self.geometry("760x700")
         self.minsize(680, 620)
+        self._apply_icon()
         self._center_window(760, 700)
 
         self.template_var = tk.StringVar()
@@ -38,6 +39,20 @@ class FaturasApp(ctk.CTk):
 
         self._build_ui()
         self._load_defaults()
+
+    def _apply_icon(self):
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            icon_path = os.path.join(sys._MEIPASS, "assets", "app_icon.ico")
+        else:
+            icon_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "assets", "app_icon.ico"
+            )
+        if os.path.exists(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+                self.after(200, lambda: self.iconbitmap(icon_path))
+            except Exception:
+                pass
 
     def _center_window(self, width, height):
         self.update_idletasks()

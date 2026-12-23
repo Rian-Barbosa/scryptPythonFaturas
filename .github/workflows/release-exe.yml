@@ -1,0 +1,83 @@
+name: Build e Release do Executavel
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "versao_exe/gerar_exe.bat"
+      - ".github/workflows/release-exe.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Baixar codigo do repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias e PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pymupdf openpyxl customtkinter pyinstaller
+
+      - name: Compilar ProcessadorDeFaturas.exe
+        shell: pwsh
+        run: |
+          python -m PyInstaller `
+            --noconfirm `
+            --clean `
+            --windowed `
+            --onefile `
+            --name "ProcessadorDeFaturas" `
+            --icon "src/assets/app_icon.ico" `
+            --add-data "src/assets/app_icon.ico;assets" `
+            --paths "src" `
+            --collect-all customtkinter `
+            --distpath "versao_exe/dist" `
+            --workpath "versao_exe/build" `
+            --specpath "versao_exe/build" `
+            "src/app_faturas.py"
+
+      - name: Definir tag da Release
+        id: release_meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $tag = $env:GITHUB_REF_NAME
+            $name = "Processador de Faturas $tag"
+          } else {
+            $tag = "latest"
+            $name = "Processador de Faturas (Ultima Versao)"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publicar na aba Releases do GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.name }}
+          body: |
+            Executavel compilado automaticamente via GitHub Actions.
+
+            ### Como usar
+            1. Baixe `ProcessadorDeFaturas.exe` (e, se precisar, a planilha modelo `Fatura detalhada para preencher.xlsx`).
+            2. De um duplo clique em `ProcessadorDeFaturas.exe`.
+          files: |
+            versao_exe/dist/ProcessadorDeFaturas.exe
+            Fatura detalhada para preencher.xlsx
+          make_latest: true

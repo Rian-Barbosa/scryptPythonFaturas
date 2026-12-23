@@ -33,6 +33,8 @@ echo.
     --windowed ^
     --onefile ^
     --name "ProcessadorDeFaturas" ^
+    --icon "%~dp0..\src\assets\app_icon.ico" ^
+    --add-data "%~dp0..\src\assets\app_icon.ico;assets" ^
     --paths "%~dp0..\src" ^
     --collect-all customtkinter ^
     --distpath "%~dp0dist" ^

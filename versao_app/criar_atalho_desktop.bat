@@ -20,7 +20,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$Shortcut.Arguments = '\"' + (Join-Path $RootDir 'src\app_faturas.py') + '\"'; " ^
     "$Shortcut.WorkingDirectory = $RootDir; " ^
     "$Shortcut.Description = 'Processador de Faturas PDF para Excel'; " ^
-    "$Shortcut.IconLocation = (Join-Path $AppDir 'runtime\pythonw.exe') + ',0'; " ^
+    "$Shortcut.IconLocation = (Join-Path $RootDir 'src\assets\app_icon.ico') + ',0'; " ^
     "$Shortcut.Save()"
 
 if errorlevel 1 (
