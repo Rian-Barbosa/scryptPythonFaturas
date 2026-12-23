@@ -54,7 +54,7 @@ jobs:
             --specpath "$root\versao_exe\build" `
             "$root\src\app_faturas.py"
 
-      - name: Definir tag da Release
+      - name: Definir tag da Release e gerar version.json
         id: release_meta
         shell: pwsh
         run: |
@@ -67,6 +67,16 @@ jobs:
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          $exePath = Join-Path (Get-Location).Path "versao_exe\dist\ProcessadorDeFaturas.exe"
+          $sha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
+          $meta = @{
+            tag      = $tag
+            commit   = $env:GITHUB_SHA
+            built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            sha256   = $sha256
+          } | ConvertTo-Json
+          $meta | Out-File -FilePath "versao_exe\dist\version.json" -Encoding utf8
 
       - name: Publicar na aba Releases do GitHub
         uses: softprops/action-gh-release@v2
@@ -81,5 +91,6 @@ jobs:
             2. De um duplo clique em `ProcessadorDeFaturas.exe`.
           files: |
             versao_exe/dist/ProcessadorDeFaturas.exe
+            versao_exe/dist/version.json
             Fatura detalhada para preencher.xlsx
           make_latest: true

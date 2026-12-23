@@ -2,11 +2,19 @@ import os
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from processar_faturas import process_invoices
+from updater import (
+    RELEASES_PAGE_URL,
+    apply_exe_update_and_restart,
+    check_for_updates,
+    download_update,
+    is_frozen_exe,
+)
 
 APP_TITLE = "Processador de Faturas"
 APP_VERSION = "1.0"
@@ -39,6 +47,8 @@ class FaturasApp(ctk.CTk):
 
         self._build_ui()
         self._load_defaults()
+        if is_frozen_exe():
+            self.after(1200, self._check_updates_silently)
 
     def _apply_icon(self):
         if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -77,6 +87,18 @@ class FaturasApp(ctk.CTk):
             font=ctk.CTkFont(size=22, weight="bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
+
+        self.btn_updates = ctk.CTkButton(
+            header,
+            text="Atualizações",
+            width=120,
+            height=32,
+            fg_color=("gray78", "gray28"),
+            hover_color=("gray68", "gray38"),
+            text_color=("gray10", "gray95"),
+            command=self._open_updates_window,
+        )
+        self.btn_updates.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
 
         ctk.CTkLabel(
             header,
@@ -506,6 +528,292 @@ class FaturasApp(ctk.CTk):
             folder = os.path.dirname(self.last_output_path)
             if os.path.isdir(folder):
                 os.startfile(folder)
+
+    def _open_updates_window(self, preloaded_info=None, auto_start_update=False):
+        if hasattr(self, "_updates_win") and self._updates_win and self._updates_win.winfo_exists():
+            self._updates_win.focus()
+            return
+        self._updates_win = UpdatesDialog(
+            self,
+            preloaded_info=preloaded_info,
+            auto_start_update=auto_start_update,
+        )
+
+    def _check_updates_silently(self):
+        def worker():
+            try:
+                info = check_for_updates(APP_VERSION)
+                if info.get("update_available") and info.get("can_self_update"):
+                    self.after(0, self._prompt_startup_update, info)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _prompt_startup_update(self, info):
+        if not self.winfo_exists():
+            return
+        size_mb = info["size_bytes"] / (1024 * 1024) if info.get("size_bytes") else 0.0
+        msg = (
+            "Uma nova versão do Processador de Faturas está disponível!\n\n"
+            f"Release: {info['release_name']} ({info['tag_name']})\n"
+            f"Publicada em: {info['updated_at']}  •  Tamanho: {size_mb:.1f} MB\n\n"
+            "Deseja baixar e atualizar agora?"
+        )
+        if messagebox.askyesno("Atualização disponível", msg, parent=self):
+            self._open_updates_window(preloaded_info=info, auto_start_update=True)
+
+
+class UpdatesDialog(ctk.CTkToplevel):
+    def __init__(self, parent, preloaded_info=None, auto_start_update=False):
+        super().__init__(parent)
+        self.parent = parent
+        self.update_info = None
+        self.is_busy = False
+
+        self.title("Atualizações")
+        self.geometry("480x320")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self._center_over_parent(480, 320)
+
+        self.status_var = tk.StringVar(
+            value="Clique em 'Verificar atualizações' para checar novas versões."
+        )
+        self.detail_var = tk.StringVar(value="")
+        self.progress_text_var = tk.StringVar(value="")
+
+        self._build_ui()
+
+        if preloaded_info:
+            self._on_check_done(preloaded_info)
+            if auto_start_update and preloaded_info.get("update_available"):
+                self.after(150, self._start_update)
+
+    def _center_over_parent(self, width, height):
+        self.update_idletasks()
+        px = self.parent.winfo_rootx()
+        py = self.parent.winfo_rooty()
+        pw = self.parent.winfo_width()
+        ph = self.parent.winfo_height()
+        x = max(px + (pw - width) // 2, 0)
+        y = max(py + (ph - height) // 2, 0)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _build_ui(self):
+        self.grid_columnconfigure(0, weight=1)
+
+        mode_label = "Executável (.exe)" if is_frozen_exe() else "Modo Script (.py)"
+        ctk.CTkLabel(
+            self,
+            text="Atualizações do Aplicativo",
+            font=ctk.CTkFont(size=18, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, padx=20, pady=(18, 2), sticky="w")
+
+        ctk.CTkLabel(
+            self,
+            text=f"Versão instalada: v{APP_VERSION}  •  {mode_label}",
+            font=ctk.CTkFont(size=12),
+            text_color=("gray35", "gray70"),
+            anchor="w",
+        ).grid(row=1, column=0, padx=20, pady=(0, 12), sticky="w")
+
+        info_card = ctk.CTkFrame(self, corner_radius=10)
+        info_card.grid(row=2, column=0, padx=20, pady=(0, 12), sticky="ew")
+        info_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            info_card,
+            textvariable=self.status_var,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            wraplength=410,
+            justify="left",
+            anchor="w",
+        ).grid(row=0, column=0, padx=14, pady=(12, 4), sticky="w")
+
+        ctk.CTkLabel(
+            info_card,
+            textvariable=self.detail_var,
+            font=ctk.CTkFont(size=12),
+            text_color=("gray35", "gray70"),
+            wraplength=410,
+            justify="left",
+            anchor="w",
+        ).grid(row=1, column=0, padx=14, pady=(0, 12), sticky="w")
+
+        self.progress_bar = ctk.CTkProgressBar(self)
+        self.progress_bar.grid(row=3, column=0, padx=20, pady=(2, 4), sticky="ew")
+        self.progress_bar.set(0)
+
+        ctk.CTkLabel(
+            self,
+            textvariable=self.progress_text_var,
+            font=ctk.CTkFont(size=11),
+            text_color=("gray35", "gray70"),
+            anchor="w",
+        ).grid(row=4, column=0, padx=20, pady=(0, 14), sticky="w")
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.grid(row=5, column=0, padx=20, pady=(0, 16), sticky="ew")
+
+        self.btn_check = ctk.CTkButton(
+            btn_row,
+            text="Verificar atualizações",
+            width=180,
+            command=self._start_check,
+        )
+        self.btn_check.pack(side="left")
+
+        self.btn_update = ctk.CTkButton(
+            btn_row,
+            text="Atualizar",
+            width=130,
+            state="disabled",
+            fg_color="#1f8b4c",
+            hover_color="#176e3b",
+            command=self._start_update,
+        )
+        self.btn_update.pack(side="left", padx=(10, 0))
+
+        self.btn_close = ctk.CTkButton(
+            btn_row,
+            text="Fechar",
+            width=90,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray85"),
+            hover_color=("gray85", "gray25"),
+            command=self._on_close,
+        )
+        self.btn_close.pack(side="right")
+
+    def _set_busy(self, busy):
+        self.is_busy = busy
+        state = "disabled" if busy else "normal"
+        self.btn_check.configure(state=state)
+        self.btn_close.configure(state=state)
+        if busy:
+            self.btn_update.configure(state="disabled")
+
+    def _start_check(self):
+        if self.is_busy:
+            return
+        self._set_busy(True)
+        self.update_info = None
+        self.progress_bar.set(0)
+        self.progress_text_var.set("")
+        self.status_var.set("Verificando atualizações no GitHub...")
+        self.detail_var.set("Aguarde um instante...")
+
+        threading.Thread(target=self._check_worker, daemon=True).start()
+
+    def _check_worker(self):
+        try:
+            info = check_for_updates(APP_VERSION)
+            self.after(0, self._on_check_done, info)
+        except Exception as exc:
+            self.after(0, self._on_check_error, exc)
+
+    def _on_check_done(self, info):
+        self._set_busy(False)
+        self.update_info = info
+        size_mb = info["size_bytes"] / (1024 * 1024) if info["size_bytes"] else 0.0
+        commit_txt = f"  •  Commit: {info['remote_commit'][:7]}" if info.get("remote_commit") else ""
+        details = (
+            f"Release: {info['release_name']} ({info['tag_name']})\n"
+            f"Publicada em: {info['updated_at']}  •  Tamanho: {size_mb:.1f} MB{commit_txt}"
+        )
+
+        if info["update_available"] and info["can_self_update"]:
+            self.status_var.set("Nova atualização disponível!")
+            self.detail_var.set(details)
+            self.btn_update.configure(state="normal")
+        elif not info["can_self_update"]:
+            self.status_var.set("Última release encontrada no GitHub.")
+            self.detail_var.set(details + "\n\n" + info["reason"])
+            self.btn_update.configure(state="disabled")
+        else:
+            self.status_var.set("Você já está na versão mais recente!")
+            self.detail_var.set(details)
+            self.btn_update.configure(state="disabled")
+
+    def _on_check_error(self, exc):
+        self._set_busy(False)
+        self.status_var.set("Não foi possível verificar atualizações.")
+        self.detail_var.set(str(exc))
+        self.btn_update.configure(state="disabled")
+
+    def _start_update(self):
+        if self.is_busy or not self.update_info:
+            return
+        if not is_frozen_exe():
+            webbrowser.open(RELEASES_PAGE_URL)
+            return
+
+        self._set_busy(True)
+        self.progress_bar.set(0)
+        self.status_var.set("Baixando atualização...")
+        self.progress_text_var.set("Iniciando download...")
+
+        url = self.update_info["download_url"]
+        sha = self.update_info.get("remote_sha256")
+        threading.Thread(
+            target=self._download_worker, args=(url, sha), daemon=True
+        ).start()
+
+    def _download_worker(self, url, expected_sha256):
+        def on_progress(downloaded, total):
+            self.after(0, self._on_download_progress, downloaded, total)
+
+        try:
+            new_exe = download_update(
+                download_url=url,
+                expected_sha256=expected_sha256,
+                progress_callback=on_progress,
+            )
+            self.after(0, self._on_download_done, new_exe)
+        except Exception as exc:
+            self.after(0, self._on_download_error, exc)
+
+    def _on_download_progress(self, downloaded, total):
+        dl_mb = downloaded / (1024 * 1024)
+        if total > 0:
+            ratio = min(1.0, downloaded / total)
+            tot_mb = total / (1024 * 1024)
+            self.progress_bar.set(ratio)
+            self.progress_text_var.set(f"{dl_mb:.1f} MB / {tot_mb:.1f} MB ({int(ratio * 100)}%)")
+        else:
+            self.progress_text_var.set(f"{dl_mb:.1f} MB baixados...")
+
+    def _on_download_done(self, new_exe_path):
+        self.progress_bar.set(1.0)
+        self.status_var.set("Download concluído! Aplicando atualização...")
+        self.progress_text_var.set("O aplicativo será reiniciado automaticamente.")
+        try:
+            apply_exe_update_and_restart(new_exe_path)
+        except Exception as exc:
+            self._set_busy(False)
+            self.status_var.set("Erro ao aplicar a atualização.")
+            self.detail_var.set(str(exc))
+            messagebox.showerror("Atualizações", f"Erro ao substituir o executável:\n\n{exc}")
+            return
+
+        self.after(400, self.parent.destroy)
+
+    def _on_download_error(self, exc):
+        self._set_busy(False)
+        self.progress_bar.set(0)
+        self.status_var.set("Erro ao baixar a atualização.")
+        self.detail_var.set(str(exc))
+        self.progress_text_var.set("")
+        self.btn_update.configure(state="normal")
+        messagebox.showerror("Atualizações", str(exc))
+
+    def _on_close(self):
+        if not self.is_busy:
+            self.destroy()
 
 
 if __name__ == "__main__":
