@@ -11,9 +11,12 @@ from processar_faturas import process_invoices
 from updater import (
     RELEASES_PAGE_URL,
     apply_exe_update_and_restart,
+    apply_lightweight_files_update,
     check_for_updates,
     download_update,
+    format_size,
     is_frozen_exe,
+    restart_script_app,
 )
 
 APP_TITLE = "Processador de Faturas"
@@ -47,8 +50,7 @@ class FaturasApp(ctk.CTk):
 
         self._build_ui()
         self._load_defaults()
-        if is_frozen_exe():
-            self.after(1200, self._check_updates_silently)
+        self.after(1200, self._check_updates_silently)
 
     def _apply_icon(self):
         if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -485,7 +487,7 @@ class FaturasApp(ctk.CTk):
         uncat = result["uncategorized"]
         not_found = result["not_found_in_pdfs"]
 
-        self.status_var.set(f"Concluído! {filled} fatura(s) preenchida(s) na planilha.")
+        self.status_var.set(f"Concluído! {filled} fatura(s) processada(s) na planilha.")
         self._append_log("-" * 56)
         self._append_log(f"PDFs lidos: {result['pdfs_count']}")
         self._append_log(f"Faturas identificadas nos PDFs: {parsed}")
@@ -553,11 +555,20 @@ class FaturasApp(ctk.CTk):
     def _prompt_startup_update(self, info):
         if not self.winfo_exists():
             return
-        size_mb = info["size_bytes"] / (1024 * 1024) if info.get("size_bytes") else 0.0
+        size_txt = format_size(info.get("size_bytes") or 0)
+        extra = ""
+        if info.get("mode") == "files":
+            n = len(info.get("changed_files") or [])
+            plural = "arquivo modificado" if n == 1 else "arquivos modificados"
+            extra = f"Modificações: {n} {plural} ({size_txt})\n"
+        else:
+            extra = f"Tamanho do download: {size_txt}\n"
+
         msg = (
             "Uma nova versão do Processador de Faturas está disponível!\n\n"
             f"Release: {info['release_name']} ({info['tag_name']})\n"
-            f"Publicada em: {info['updated_at']}  •  Tamanho: {size_mb:.1f} MB\n\n"
+            f"Publicada em: {info['updated_at']}\n"
+            f"{extra}\n"
             "Deseja baixar e atualizar agora?"
         )
         if messagebox.askyesno("Atualização disponível", msg, parent=self):
@@ -604,7 +615,11 @@ class UpdatesDialog(ctk.CTkToplevel):
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
 
-        mode_label = "Executável (.exe)" if is_frozen_exe() else "Modo Script (.py)"
+        mode_label = (
+            "Executável único (.exe)"
+            if is_frozen_exe()
+            else "App Instalado (atualização leve)"
+        )
         ctk.CTkLabel(
             self,
             text="Atualizações do Aplicativo",
@@ -719,21 +734,24 @@ class UpdatesDialog(ctk.CTkToplevel):
     def _on_check_done(self, info):
         self._set_busy(False)
         self.update_info = info
-        size_mb = info["size_bytes"] / (1024 * 1024) if info["size_bytes"] else 0.0
+        size_txt = format_size(info.get("size_bytes") or 0)
         commit_txt = f"  •  Commit: {info['remote_commit'][:7]}" if info.get("remote_commit") else ""
-        details = (
-            f"Release: {info['release_name']} ({info['tag_name']})\n"
-            f"Publicada em: {info['updated_at']}  •  Tamanho: {size_mb:.1f} MB{commit_txt}"
-        )
+
+        if info.get("mode") == "files" and info.get("update_available"):
+            n = len(info.get("changed_files") or [])
+            plural = "arquivo modificado" if n == 1 else "arquivos modificados"
+            size_line = f"Atualização: {n} {plural} ({size_txt}){commit_txt}"
+        elif info.get("mode") == "files":
+            size_line = f"Publicada em: {info['updated_at']}{commit_txt}"
+        else:
+            size_line = f"Publicada em: {info['updated_at']}  •  Download: {size_txt}{commit_txt}"
+
+        details = f"Release: {info['release_name']} ({info['tag_name']})\n{size_line}"
 
         if info["update_available"] and info["can_self_update"]:
             self.status_var.set("Nova atualização disponível!")
             self.detail_var.set(details)
             self.btn_update.configure(state="normal")
-        elif not info["can_self_update"]:
-            self.status_var.set("Última release encontrada no GitHub.")
-            self.detail_var.set(details + "\n\n" + info["reason"])
-            self.btn_update.configure(state="disabled")
         else:
             self.status_var.set("Você já está na versão mais recente!")
             self.detail_var.set(details)
@@ -748,20 +766,52 @@ class UpdatesDialog(ctk.CTkToplevel):
     def _start_update(self):
         if self.is_busy or not self.update_info:
             return
-        if not is_frozen_exe():
-            webbrowser.open(RELEASES_PAGE_URL)
-            return
 
         self._set_busy(True)
         self.progress_bar.set(0)
         self.status_var.set("Baixando atualização...")
         self.progress_text_var.set("Iniciando download...")
 
-        url = self.update_info["download_url"]
-        sha = self.update_info.get("remote_sha256")
-        threading.Thread(
-            target=self._download_worker, args=(url, sha), daemon=True
-        ).start()
+        if self.update_info.get("mode") == "files":
+            changed = list(self.update_info.get("changed_files") or [])
+            threading.Thread(
+                target=self._lightweight_update_worker, args=(changed,), daemon=True
+            ).start()
+        elif is_frozen_exe():
+            url = self.update_info["download_url"]
+            sha = self.update_info.get("remote_sha256")
+            threading.Thread(
+                target=self._download_worker, args=(url, sha), daemon=True
+            ).start()
+        else:
+            self._set_busy(False)
+            webbrowser.open(RELEASES_PAGE_URL)
+
+    def _lightweight_update_worker(self, changed_files):
+        def on_progress(downloaded, total):
+            self.after(0, self._on_download_progress, downloaded, total)
+
+        try:
+            apply_lightweight_files_update(
+                changed_files=changed_files,
+                progress_callback=on_progress,
+            )
+            self.after(0, self._on_lightweight_done)
+        except Exception as exc:
+            self.after(0, self._on_download_error, exc)
+
+    def _on_lightweight_done(self):
+        self.progress_bar.set(1.0)
+        self.status_var.set("Atualização aplicada! Reiniciando...")
+        self.progress_text_var.set("O aplicativo será reaberto automaticamente.")
+        try:
+            restart_script_app()
+        except Exception as exc:
+            self._set_busy(False)
+            self.status_var.set("Atualizado! Feche e abra o app novamente.")
+            self.detail_var.set(str(exc))
+            return
+        self.after(300, self.parent.destroy)
 
     def _download_worker(self, url, expected_sha256):
         def on_progress(downloaded, total):
@@ -778,14 +828,14 @@ class UpdatesDialog(ctk.CTkToplevel):
             self.after(0, self._on_download_error, exc)
 
     def _on_download_progress(self, downloaded, total):
-        dl_mb = downloaded / (1024 * 1024)
+        dl_txt = format_size(downloaded)
         if total > 0:
             ratio = min(1.0, downloaded / total)
-            tot_mb = total / (1024 * 1024)
+            tot_txt = format_size(total)
             self.progress_bar.set(ratio)
-            self.progress_text_var.set(f"{dl_mb:.1f} MB / {tot_mb:.1f} MB ({int(ratio * 100)}%)")
+            self.progress_text_var.set(f"{dl_txt} / {tot_txt} ({int(ratio * 100)}%)")
         else:
-            self.progress_text_var.set(f"{dl_mb:.1f} MB baixados...")
+            self.progress_text_var.set(f"{dl_txt} baixados...")
 
     def _on_download_done(self, new_exe_path):
         self.progress_bar.set(1.0)

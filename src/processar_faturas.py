@@ -178,7 +178,7 @@ def fill_excel_template(template_path, output_path, invoice_db, progress_callbac
         ) from exc
 
     print(f"Processo concluído! Planilha salva em: {os.path.basename(output_path)}")
-    print(f"Total de faturas preenchidas: {filled_count}")
+    print(f"Total de faturas processadas na planilha: {filled_count}")
 
     if progress_callback:
         progress_callback(total_steps, total_steps, "Processo concluído!")

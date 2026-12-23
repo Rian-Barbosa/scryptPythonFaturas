@@ -12,19 +12,40 @@ GITHUB_OWNER = "Rian-Barbosa"
 GITHUB_REPO = "scryptPythonFaturas"
 EXE_ASSET_NAME = "ProcessadorDeFaturas.exe"
 VERSION_ASSET_NAME = "version.json"
+MANIFEST_ASSET_NAME = "manifest.json"
 
 RELEASE_API_URL = (
     f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 )
+COMMITS_API_URL = (
+    f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/commits/main"
+)
+RAW_BASE_URL = (
+    f"https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPO}"
+)
 RELEASES_PAGE_URL = (
     f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 )
-USER_AGENT = "ProcessadorDeFaturas-Updater/1.0"
+USER_AGENT = "ProcessadorDeFaturas-Updater/1.1"
+
+MANAGED_SRC_FILES = [
+    "src/app_faturas.py",
+    "src/processar_faturas.py",
+    "src/updater.py",
+    "src/assets/app_icon.ico",
+]
 
 
 def is_frozen_exe():
     """Return True when running as a compiled PyInstaller .exe."""
     return bool(getattr(sys, "frozen", False))
+
+
+def get_project_root():
+    """Return project/install root directory containing src/."""
+    if is_frozen_exe():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def compute_file_sha256(file_path):
@@ -34,6 +55,15 @@ def compute_file_sha256(file_path):
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             sha.update(chunk)
     return sha.hexdigest().lower()
+
+
+def format_size(size_bytes):
+    """Format byte size nicely (KB or MB)."""
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
 
 
 def _http_get_json(url, timeout=15):
@@ -46,6 +76,12 @@ def _http_get_json(url, timeout=15):
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _http_get_bytes(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
 
 
 def _format_iso_date(iso_str):
@@ -66,23 +102,114 @@ def _extract_sha256_from_digest(digest_str):
     return None
 
 
-def check_for_updates(current_version):
-    """Query GitHub latest release and compare against the running executable."""
-    try:
-        release = _http_get_json(RELEASE_API_URL)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise RuntimeError(
-                "Nenhuma release foi publicada ainda no GitHub."
-            ) from exc
-        raise RuntimeError(
-            f"Erro ao consultar o GitHub (HTTP {exc.code})."
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            "Sem conexão com a internet ou bloqueio de rede ao acessar o GitHub."
-        ) from exc
+def _check_lightweight_src_updates(current_version, release=None):
+    """Check per-file SHA-256 differences for installed/portable mode (downloads only changed files)."""
+    root_dir = get_project_root()
+    manifest = None
+    tag_name = "main"
+    release_name = "Última versão"
+    updated_at_fmt = "desconhecida"
+    remote_commit = None
 
+    # 1. Prefer manifest.json from latest GitHub Release if available
+    if release:
+        tag_name = release.get("tag_name") or "latest"
+        release_name = release.get("name") or tag_name
+        updated_at_fmt = _format_iso_date(release.get("published_at"))
+        assets = release.get("assets", [])
+        manifest_asset = next(
+            (a for a in assets if a.get("name", "").lower() == MANIFEST_ASSET_NAME.lower()),
+            None,
+        )
+        if manifest_asset and manifest_asset.get("browser_download_url"):
+            try:
+                manifest = _http_get_json(manifest_asset["browser_download_url"], timeout=12)
+                remote_commit = manifest.get("commit")
+                if manifest.get("built_at"):
+                    updated_at_fmt = _format_iso_date(manifest["built_at"])
+            except Exception:
+                manifest = None
+
+    changed_files = []
+
+    if manifest and isinstance(manifest.get("files"), list):
+        commit_ref = manifest.get("commit") or "main"
+        for entry in manifest["files"]:
+            rel_path = entry["path"].replace("\\", "/")
+            remote_sha = str(entry["sha256"]).lower()
+            remote_size = int(entry.get("size") or 0)
+            local_path = os.path.join(root_dir, *rel_path.split("/"))
+            local_sha = compute_file_sha256(local_path) if os.path.exists(local_path) else None
+            if local_sha != remote_sha:
+                changed_files.append(
+                    {
+                        "path": rel_path,
+                        "sha256": remote_sha,
+                        "size": remote_size,
+                        "url": f"{RAW_BASE_URL}/{commit_ref}/{rel_path}",
+                    }
+                )
+    else:
+        # Fallback: inspect latest commit on main directly and compare managed files
+        try:
+            commit_info = _http_get_json(COMMITS_API_URL, timeout=15)
+            remote_commit = commit_info.get("sha")
+            commit_date = commit_info.get("commit", {}).get("committer", {}).get("date")
+            if commit_date:
+                updated_at_fmt = _format_iso_date(commit_date)
+        except Exception as exc:
+            raise RuntimeError(
+                "Sem conexão com a internet ou erro ao consultar o GitHub."
+            ) from exc
+
+        ref = remote_commit or "main"
+        for rel_path in MANAGED_SRC_FILES:
+            url = f"{RAW_BASE_URL}/{ref}/{rel_path}"
+            try:
+                data = _http_get_bytes(url, timeout=15)
+            except Exception:
+                continue
+            remote_sha = hashlib.sha256(data).hexdigest().lower()
+            local_path = os.path.join(root_dir, *rel_path.split("/"))
+            local_sha = compute_file_sha256(local_path) if os.path.exists(local_path) else None
+            if local_sha != remote_sha:
+                changed_files.append(
+                    {
+                        "path": rel_path,
+                        "sha256": remote_sha,
+                        "size": len(data),
+                        "url": url,
+                    }
+                )
+
+    total_delta_bytes = sum(f["size"] for f in changed_files)
+    update_available = len(changed_files) > 0
+
+    if update_available:
+        n = len(changed_files)
+        plural = "arquivo modificado" if n == 1 else "arquivos modificados"
+        reason = f"{n} {plural} ({format_size(total_delta_bytes)})."
+    else:
+        reason = "Você já está usando a versão mais recente."
+
+    return {
+        "mode": "files",
+        "update_available": update_available,
+        "can_self_update": True,
+        "current_version": current_version,
+        "tag_name": tag_name,
+        "release_name": release_name,
+        "updated_at": updated_at_fmt,
+        "size_bytes": total_delta_bytes,
+        "changed_files": changed_files,
+        "remote_commit": remote_commit,
+        "reason": reason,
+        "releases_page": RELEASES_PAGE_URL,
+    }
+
+
+def _check_exe_updates(current_version, release):
+    """Check full .exe replacement for standalone PyInstaller --onefile mode."""
     assets = release.get("assets", [])
     exe_asset = next(
         (a for a in assets if a.get("name", "").lower() == EXE_ASSET_NAME.lower()),
@@ -96,7 +223,6 @@ def check_for_updates(current_version):
     remote_sha256 = _extract_sha256_from_digest(exe_asset.get("digest"))
     remote_commit = None
 
-    # Optional version.json asset for extra metadata / guaranteed SHA-256
     version_asset = next(
         (a for a in assets if a.get("name", "").lower() == VERSION_ASSET_NAME.lower()),
         None,
@@ -117,39 +243,24 @@ def check_for_updates(current_version):
     size_bytes = int(exe_asset.get("size") or 0)
     download_url = exe_asset.get("browser_download_url")
 
+    local_exe = sys.executable
     local_sha256 = None
-    update_available = False
-    reason = ""
-
-    if is_frozen_exe():
-        local_exe = sys.executable
-        if remote_sha256:
-            local_sha256 = compute_file_sha256(local_exe)
-            if local_sha256 == remote_sha256:
-                update_available = False
-                reason = "Você já está usando a versão mais recente."
-            else:
-                update_available = True
-                reason = "Há uma nova versão disponível para download."
-        else:
-            # Fallback if neither GitHub digest nor version.json is present
-            local_size = os.path.getsize(local_exe)
-            if size_bytes and local_size != size_bytes:
-                update_available = True
-                reason = "Há uma nova versão disponível para download."
-            else:
-                update_available = False
-                reason = "Você já está usando a versão mais recente."
+    if remote_sha256:
+        local_sha256 = compute_file_sha256(local_exe)
+        update_available = local_sha256 != remote_sha256
     else:
-        update_available = False
-        reason = (
-            "A atualização automática do .exe só funciona ao executar o "
-            "arquivo ProcessadorDeFaturas.exe."
-        )
+        update_available = bool(size_bytes and os.path.getsize(local_exe) != size_bytes)
+
+    reason = (
+        f"Nova versão disponível ({format_size(size_bytes)})."
+        if update_available
+        else "Você já está usando a versão mais recente."
+    )
 
     return {
+        "mode": "exe",
         "update_available": update_available,
-        "can_self_update": is_frozen_exe(),
+        "can_self_update": True,
         "current_version": current_version,
         "tag_name": tag_name,
         "release_name": release_name,
@@ -159,9 +270,96 @@ def check_for_updates(current_version):
         "remote_sha256": remote_sha256,
         "local_sha256": local_sha256,
         "remote_commit": remote_commit,
+        "changed_files": [],
         "reason": reason,
         "releases_page": RELEASES_PAGE_URL,
     }
+
+
+def check_for_updates(current_version):
+    """Query GitHub and detect updates (lightweight per-file in installed/portable mode, or full .exe in frozen mode)."""
+    release = None
+    try:
+        release = _http_get_json(RELEASE_API_URL)
+    except urllib.error.HTTPError as exc:
+        if is_frozen_exe():
+            if exc.code == 404:
+                raise RuntimeError("Nenhuma release foi publicada ainda no GitHub.") from exc
+            raise RuntimeError(f"Erro ao consultar o GitHub (HTTP {exc.code}).") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            "Sem conexão com a internet ou bloqueio de rede ao acessar o GitHub."
+        ) from exc
+
+    if is_frozen_exe():
+        return _check_exe_updates(current_version, release)
+    return _check_lightweight_src_updates(current_version, release)
+
+
+def apply_lightweight_files_update(changed_files, progress_callback=None):
+    """Download only the changed files (KB-sized), verify SHA-256, apply them, and return True."""
+    if not changed_files:
+        return False
+
+    root_dir = get_project_root()
+    total_bytes = sum(max(int(f.get("size") or 0), 1) for f in changed_files)
+    downloaded_total = 0
+    staged = []
+
+    try:
+        for entry in changed_files:
+            rel_path = entry["path"]
+            expected_sha = entry.get("sha256")
+            data = _http_get_bytes(entry["url"], timeout=30)
+
+            if expected_sha:
+                actual_sha = hashlib.sha256(data).hexdigest().lower()
+                if actual_sha != expected_sha.lower():
+                    raise RuntimeError(
+                        f"Falha de integridade (SHA-256) ao baixar '{rel_path}'."
+                    )
+
+            target_path = os.path.join(root_dir, *rel_path.split("/"))
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            tmp_path = target_path + ".update_tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+            staged.append((tmp_path, target_path))
+
+            downloaded_total += len(data)
+            if progress_callback:
+                progress_callback(downloaded_total, max(total_bytes, downloaded_total))
+
+        for tmp_path, target_path in staged:
+            os.replace(tmp_path, target_path)
+    except Exception:
+        for tmp_path, _ in staged:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        raise
+
+    return True
+
+
+def restart_script_app():
+    """Relaunch the current Python desktop app cleanly."""
+    root_dir = get_project_root()
+    app_script = os.path.join(root_dir, "src", "app_faturas.py")
+    python_exe = sys.executable
+    # Prefer pythonw.exe so no console window flashes on restart
+    if python_exe.lower().endswith("python.exe"):
+        candidate = python_exe[:-10] + "pythonw.exe"
+        if os.path.exists(candidate):
+            python_exe = candidate
+
+    subprocess.Popen(
+        [python_exe, app_script],
+        cwd=root_dir,
+        close_fds=True,
+    )
 
 
 def download_update(download_url, expected_sha256=None, progress_callback=None):
@@ -235,11 +433,11 @@ def apply_exe_update_and_restart(new_exe_path):
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         "setlocal enabledelayedexpansion\r\n"
-        "set \"_MEIPASS=\"\r\n"
-        "set \"_MEIPASS2=\"\r\n"
-        "set \"TCL_LIBRARY=\"\r\n"
-        "set \"TK_LIBRARY=\"\r\n"
-        "set \"PYINSTALLER_RESET_ENVIRONMENT=1\"\r\n"
+        'set "_MEIPASS="\r\n'
+        'set "_MEIPASS2="\r\n'
+        'set "TCL_LIBRARY="\r\n'
+        'set "TK_LIBRARY="\r\n'
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
         f'set "TARGET={target_exe}"\r\n'
         f'set "TARGET_DIR={target_dir}"\r\n'
         f'set "NEW_EXE={os.path.abspath(new_exe_path)}"\r\n'

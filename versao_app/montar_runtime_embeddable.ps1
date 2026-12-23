@@ -71,11 +71,12 @@ try {
         Copy-Item -Path $TclFolderSrc -Destination $RuntimeDir -Recurse -Force
     }
 
-    # Configure python311._pth to enable site-packages, Lib, and src/
+    # Configure python311._pth to enable site-packages, Lib, and src/ (works both in repo and installed folder)
     $PthFile = Join-Path $RuntimeDir "python311._pth"
     $PthContent = @(
         "python311.zip",
         ".",
+        "..\src",
         "..\..\src",
         "Lib",
         "Lib\site-packages",

@@ -1,53 +1,101 @@
-# Automação de Faturas em Python
+<div align="center">
 
-Este projeto automatiza a extração de dados de faturas em formato PDF e o preenchimento dessas informações em uma planilha do Excel (`.xlsx`), eliminando a digitação manual de identificadores e valores de transação.
+![Processador de Faturas](docs/images/banner.jpg)
+
+# Processador de Faturas
+
+Extrai dados de faturas em PDF (recibos Meta Ads em português) e preenche planilhas Excel (`.xlsx`).
+
+[![Download](https://img.shields.io/github/v/release/Rian-Barbosa/scryptPythonFaturas?include_prereleases&label=Download&color=2563EB&style=for-the-badge)](https://github.com/Rian-Barbosa/scryptPythonFaturas/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/Rian-Barbosa/scryptPythonFaturas/release-exe.yml?label=Build&style=for-the-badge)](https://github.com/Rian-Barbosa/scryptPythonFaturas/actions/workflows/release-exe.yml)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)
+
+</div>
 
 ---
 
-## 🛠️ Tecnologias Utilizadas
+## Preview
 
-* **Python 3.11+**
-* **[PyMuPDF](https://pymupdf.readthedocs.io/)** — Extração rápida de textos dos arquivos PDF.
-* **[openpyxl](https://openpyxl.readthedocs.io/)** — Manipulação e preenchimento da planilha Excel modelo.
-* **[CustomTkinter](https://customtkinter.tomschimansky.com/)** — Interface desktop moderna (versão app).
+<div align="center">
+
+![Interface do Processador de Faturas](docs/images/app_preview.jpg)
+
+</div>
+
+* Leitura de múltiplos PDFs ou pasta inteira.
+* Preenchimento por `ID da transação`, preservando o formato da planilha modelo.
+* Agrupamento de campanhas em `Awareness`, `Performance` e `Post`.
+* Atualização integrada via GitHub Releases.
 
 ---
 
-## 📁 Estrutura do Projeto
+## Como usar
+
+### Instalador *(recomendado)*
+1. Baixe `Instalar_ProcessadorDeFaturas.exe` em [Releases](https://github.com/Rian-Barbosa/scryptPythonFaturas/releases/latest).
+2. Execute o instalador e abra pelo atalho **Processador de Faturas**.
+
+### Executável portátil
+1. Baixe `ProcessadorDeFaturas.exe` em [Releases](https://github.com/Rian-Barbosa/scryptPythonFaturas/releases/latest).
+2. Execute diretamente, selecione os PDFs e a planilha modelo (`.xlsx`).
+
+### Via script (terminal)
+1. Execute `versao_script/instalar_requisitos.bat`.
+2. Coloque os PDFs em `pdfs/`.
+3. Execute `versao_script/rodar_automacao.bat`.
+
+---
+
+## Planilha modelo e regras
+
+Cabeçalhos esperados na linha 1 da planilha `.xlsx`:
+
+| Coluna | Origem |
+| :--- | :--- |
+| `ID da transação` | Chave de vínculo com `Identificação da transação` no PDF |
+| `Fatura sem Imposto` | `Subtotal:` do PDF |
+| `Awareness` | Campanhas contendo `AWARENESS` ou `LEADS` |
+| `Performance` | Campanhas contendo `PERFORMANCE` |
+| `Post` | Campanhas contendo `POST` ou iniciadas por `POST DO INSTAGRAM` |
+
+---
+
+## Estrutura
 
 ```text
 scryptPythonFaturas/
-├── README.md
-├── Fatura detalhada para preencher.xlsx   # Planilha modelo (template)
-├── pdfs/                                  # Pasta padrão para os PDFs das faturas
-├── src/                                   # Código-fonte Python
-│   ├── processar_faturas.py               # Lógica principal de extração e preenchimento
-│   └── app_faturas.py                     # Interface gráfica desktop
-├── versao_app/                            # Versão Aplicativo Desktop (Python Embeddable)
-│   ├── preparar_app_portatil.bat          # Monta o runtime portátil (rodar 1 vez)
-│   ├── abrir_app.bat                      # Abre a janela do aplicativo
-│   ├── criar_atalho_desktop.bat           # Cria atalho na Área de Trabalho (sem tela preta)
-│   └── montar_runtime_embeddable.ps1      # Script de montagem do runtime oficial
-├── versao_exe/                            # Versão Executável (.exe único via PyInstaller)
-│   └── gerar_exe.bat                      # Gera versao_exe/dist/ProcessadorDeFaturas.exe
-└── versao_script/                         # Versão tradicional via terminal (CMD)
-    ├── instalar_requisitos.bat            # Instala Python (se necessário) e dependências
-    ├── rodar_automacao.bat                # Executa a automação pelo terminal
+├── Fatura detalhada para preencher.xlsx
+├── .github/workflows/release-exe.yml
+├── docs/images/
+│   ├── banner.jpg
+│   └── app_preview.jpg
+├── pdfs/
+├── src/
+│   ├── processar_faturas.py
+│   ├── app_faturas.py
+│   ├── updater.py
+│   └── assets/app_icon.ico
+├── versao_app/
+│   ├── instalador.iss
+│   ├── preparar_app_portatil.bat
+│   ├── abrir_app.bat
+│   ├── criar_atalho_desktop.bat
+│   └── montar_runtime_embeddable.ps1
+├── versao_exe/
+│   └── gerar_exe.bat
+└── versao_script/
+    ├── instalar_requisitos.bat
+    ├── rodar_automacao.bat
     └── LEIA-ME.txt
 ```
 
 ---
 
-## 🚀 Como Usar
+## Tecnologias
 
-### Opção 1: Versão Aplicativo Desktop (`versao_app/`) — *Recomendada*
-Não exige instalar Python nem configurar `PATH` no Windows (usa o Python Embeddable oficial da Python.org, evitando falsos-positivos do Windows Defender):
-
-1. Na primeira vez, abra `versao_app/preparar_app_portatil.bat` para montar o runtime portátil.
-2. *(Opcional)* Execute `versao_app/criar_atalho_desktop.bat` para criar o ícone **Processador de Faturas** na Área de Trabalho.
-3. Abra o aplicativo pelo atalho ou por `versao_app/abrir_app.bat`, selecione os PDFs, confirme a planilha modelo e clique em **Processar Faturas**.
-
-### Opção 2: Versão Script via Terminal (`versao_script/`)
-1. Execute `versao_script/instalar_requisitos.bat` (instala o Python se necessário e as bibliotecas `pymupdf` e `openpyxl`).
-2. Coloque os PDFs das faturas dentro da pasta `pdfs/`.
-3. Execute `versao_script/rodar_automacao.bat`. O resultado será salvo em `Fatura detalhada preenchida resultado.xlsx` na raiz do projeto.
+* Python 3.11+
+* [PyMuPDF](https://pymupdf.readthedocs.io/)
+* [openpyxl](https://openpyxl.readthedocs.io/)
+* [CustomTkinter](https://customtkinter.tomschimansky.com/)
+* [PyInstaller](https://pyinstaller.org/) / Inno Setup

@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "src/**"
+      - "versao_app/instalador.iss"
+      - "versao_app/montar_runtime_embeddable.ps1"
       - "versao_exe/gerar_exe.bat"
       - ".github/workflows/release-exe.yml"
     tags:
@@ -16,7 +18,7 @@ permissions:
   contents: write
 
 jobs:
-  build-windows-exe:
+  build-windows-release:
     runs-on: windows-latest
 
     steps:
@@ -34,7 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pymupdf openpyxl customtkinter pyinstaller
 
-      - name: Compilar ProcessadorDeFaturas.exe
+      - name: Compilar ProcessadorDeFaturas.exe (arquivo unico)
         shell: pwsh
         run: |
           $root = (Get-Location).Path
@@ -54,7 +56,13 @@ jobs:
             --specpath "$root\versao_exe\build" `
             "$root\src\app_faturas.py"
 
-      - name: Definir tag da Release e gerar version.json
+      - name: Montar Runtime Embeddable e gerar Instalador (Inno Setup)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "versao_app\montar_runtime_embeddable.ps1"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "versao_app\instalador.iss"
+
+      - name: Gerar version.json e manifest.json (hashes dos arquivos leves)
         id: release_meta
         shell: pwsh
         run: |
@@ -68,15 +76,41 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          $exePath = Join-Path (Get-Location).Path "versao_exe\dist\ProcessadorDeFaturas.exe"
-          $sha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
-          $meta = @{
+          $root = (Get-Location).Path
+          $nowUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+
+          $exePath = Join-Path $root "versao_exe\dist\ProcessadorDeFaturas.exe"
+          $exeSha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
+          @{
             tag      = $tag
             commit   = $env:GITHUB_SHA
-            built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            sha256   = $sha256
-          } | ConvertTo-Json
-          $meta | Out-File -FilePath "versao_exe\dist\version.json" -Encoding utf8
+            built_at = $nowUtc
+            sha256   = $exeSha256
+          } | ConvertTo-Json | Out-File -FilePath "versao_exe\dist\version.json" -Encoding utf8
+
+          $managedFiles = @(
+            "src/app_faturas.py",
+            "src/processar_faturas.py",
+            "src/updater.py",
+            "src/assets/app_icon.ico"
+          )
+          $entries = @()
+          foreach ($rel in $managedFiles) {
+            $full = Join-Path $root ($rel -replace "/", "\")
+            if (Test-Path $full) {
+              $entries += @{
+                path   = $rel
+                size   = (Get-Item $full).Length
+                sha256 = (Get-FileHash -Path $full -Algorithm SHA256).Hash.ToLower()
+              }
+            }
+          }
+          @{
+            tag      = $tag
+            commit   = $env:GITHUB_SHA
+            built_at = $nowUtc
+            files    = $entries
+          } | ConvertTo-Json -Depth 4 | Out-File -FilePath "versao_exe\dist\manifest.json" -Encoding utf8
 
       - name: Publicar na aba Releases do GitHub
         uses: softprops/action-gh-release@v2
@@ -84,13 +118,15 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body: |
-            Executavel compilado automaticamente via GitHub Actions.
+            Build compilado automaticamente via GitHub Actions.
 
-            ### Como usar
-            1. Baixe `ProcessadorDeFaturas.exe` (e, se precisar, a planilha modelo `Fatura detalhada para preencher.xlsx`).
-            2. De um duplo clique em `ProcessadorDeFaturas.exe`.
+            ### Qual arquivo baixar?
+            * **`Instalar_ProcessadorDeFaturas.exe`** *(Recomendado)*: instalacao rapida por usuario, usa o Python oficial (evita bloqueios do Defender) e faz **atualizacoes leves de poucos KB** direto por dentro do app.
+            * **`ProcessadorDeFaturas.exe`**: executavel unico portatil sem instalacao.
           files: |
+            versao_app/dist_instalador/Instalar_ProcessadorDeFaturas.exe
             versao_exe/dist/ProcessadorDeFaturas.exe
             versao_exe/dist/version.json
+            versao_exe/dist/manifest.json
             Fatura detalhada para preencher.xlsx
           make_latest: true
