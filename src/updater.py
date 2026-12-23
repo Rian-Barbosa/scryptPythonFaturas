@@ -284,8 +284,8 @@ def check_for_updates(current_version):
     except urllib.error.HTTPError as exc:
         if is_frozen_exe():
             if exc.code == 404:
-                raise RuntimeError("Nenhuma release foi publicada ainda no GitHub.") from exc
-            raise RuntimeError(f"Erro ao consultar o GitHub (HTTP {exc.code}).") from exc
+                raise RuntimeError("Nenhuma atualização disponível no momento.") from exc
+            raise RuntimeError(f"Erro ao verificar atualizações (HTTP {exc.code}).") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
             "Sem conexão com a internet ou bloqueio de rede ao acessar o GitHub."
@@ -316,7 +316,7 @@ def apply_lightweight_files_update(changed_files, progress_callback=None):
                 actual_sha = hashlib.sha256(data).hexdigest().lower()
                 if actual_sha != expected_sha.lower():
                     raise RuntimeError(
-                        f"Falha de integridade (SHA-256) ao baixar '{rel_path}'."
+                        "O arquivo baixado parece corrompido. Tente atualizar novamente."
                     )
 
             target_path = os.path.join(root_dir, *rel_path.split("/"))
@@ -410,7 +410,7 @@ def download_update(download_url, expected_sha256=None, progress_callback=None):
             except OSError:
                 pass
             raise RuntimeError(
-                "Falha na verificação de integridade (SHA-256) do arquivo baixado."
+                "O arquivo baixado parece corrompido. Tente atualizar novamente."
             )
 
     return temp_exe

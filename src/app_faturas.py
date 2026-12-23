@@ -765,19 +765,10 @@ class FaturasApp(ctk.CTk, _DnDBase):
         if not self.winfo_exists():
             return
         size_txt = format_size(info.get("size_bytes") or 0)
-        extra = ""
-        if info.get("mode") == "files":
-            n = len(info.get("changed_files") or [])
-            plural = "arquivo modificado" if n == 1 else "arquivos modificados"
-            extra = f"Modificações: {n} {plural} ({size_txt})\n"
-        else:
-            extra = f"Tamanho do download: {size_txt}\n"
-
         msg = (
             "Uma nova versão do Processador de Faturas está disponível!\n\n"
-            f"Release: {info['release_name']} ({info['tag_name']})\n"
             f"Publicada em: {info['updated_at']}\n"
-            f"{extra}\n"
+            f"Tamanho da atualização: {size_txt}\n\n"
             "Deseja baixar e atualizar agora?"
         )
         if messagebox.askyesno("Atualização disponível", msg, parent=self):
@@ -824,11 +815,6 @@ class UpdatesDialog(ctk.CTkToplevel):
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
 
-        mode_label = (
-            "Executável único (.exe)"
-            if is_frozen_exe()
-            else "App Instalado (atualização leve)"
-        )
         ctk.CTkLabel(
             self,
             text="Atualizações do Aplicativo",
@@ -838,7 +824,7 @@ class UpdatesDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             self,
-            text=f"Versão instalada: v{APP_VERSION}  •  {mode_label}",
+            text=f"Versão instalada: v{APP_VERSION}",
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
             anchor="w",
@@ -928,7 +914,7 @@ class UpdatesDialog(ctk.CTkToplevel):
         self.update_info = None
         self.progress_bar.set(0)
         self.progress_text_var.set("")
-        self.status_var.set("Verificando atualizações no GitHub...")
+        self.status_var.set("Verificando atualizações...")
         self.detail_var.set("Aguarde um instante...")
 
         threading.Thread(target=self._check_worker, daemon=True).start()
@@ -944,26 +930,17 @@ class UpdatesDialog(ctk.CTkToplevel):
         self._set_busy(False)
         self.update_info = info
         size_txt = format_size(info.get("size_bytes") or 0)
-        commit_txt = f"  •  Commit: {info['remote_commit'][:7]}" if info.get("remote_commit") else ""
-
-        if info.get("mode") == "files" and info.get("update_available"):
-            n = len(info.get("changed_files") or [])
-            plural = "arquivo modificado" if n == 1 else "arquivos modificados"
-            size_line = f"Atualização: {n} {plural} ({size_txt}){commit_txt}"
-        elif info.get("mode") == "files":
-            size_line = f"Publicada em: {info['updated_at']}{commit_txt}"
-        else:
-            size_line = f"Publicada em: {info['updated_at']}  •  Download: {size_txt}{commit_txt}"
-
-        details = f"Release: {info['release_name']} ({info['tag_name']})\n{size_line}"
 
         if info["update_available"] and info["can_self_update"]:
             self.status_var.set("Nova atualização disponível!")
-            self.detail_var.set(details)
+            self.detail_var.set(
+                f"Publicada em: {info['updated_at']}\n"
+                f"Tamanho da atualização: {size_txt}"
+            )
             self.btn_update.configure(state="normal")
         else:
             self.status_var.set("Você já está na versão mais recente!")
-            self.detail_var.set(details)
+            self.detail_var.set(f"Última atualização: {info['updated_at']}")
             self.btn_update.configure(state="disabled")
 
     def _on_check_error(self, exc):
