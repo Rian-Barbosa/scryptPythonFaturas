@@ -112,6 +112,13 @@ jobs:
             files    = $entries
           } | ConvertTo-Json -Depth 4 | Out-File -FilePath "versao_exe\dist\manifest.json" -Encoding utf8
 
+      - name: Sincronizar tag latest com o commit atual
+        if: steps.release_meta.outputs.tag == 'latest'
+        shell: pwsh
+        run: |
+          git tag -f latest
+          git push -f origin refs/tags/latest
+
       - name: Publicar na aba Releases do GitHub
         uses: softprops/action-gh-release@v2
         with:
